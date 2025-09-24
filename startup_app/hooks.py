@@ -255,6 +255,6 @@ fixtures = [
 ]
 
 # Link JS to Pricing Rule
-# doctype_js = {
-#     "Pricing Rule": "public/js/pricing_rule.js"
-# }
+doctype_js = {
+    "Pricing Rule": "public/js/pricing_rule.js"
+}

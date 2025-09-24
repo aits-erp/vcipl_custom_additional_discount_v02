@@ -104,7 +104,6 @@ def custom_get_item_details(args, doc=None, for_validate=False, overwrite_wareho
     out = remove_standard_fields(out)
     return out
 
-
 # ---------------------------------------------------------------------------
 # Helper: apply "Additional Discount" (your new section) LAST.
 # Fields used from Pricing Rule (Custom Fields already in your fixtures):
@@ -113,50 +112,93 @@ def custom_get_item_details(args, doc=None, for_validate=False, overwrite_wareho
 # - addl_valid_to   (Date)
 # - addl_discount_percentage (Float)
 # ---------------------------------------------------------------------------
+# def apply_additional_discount_if_any(pricing_rule, item_details, args):
+#     # 1) basic flag / percentage checks
+#     if not flt(getattr(pricing_rule, "additional_discount", 0)):
+#         return
+
+#     addl_pct = flt(getattr(pricing_rule, "addl_discount_percentage", 0))
+#     if addl_pct == 0:
+#         return
+
+#     # 2) date window (inclusive)
+#     txn_date = getdate(args.get("transaction_date") or args.get("posting_date") or nowdate())
+#     vfrom = getattr(pricing_rule, "addl_valid_from", None)
+#     vto = getattr(pricing_rule, "addl_valid_to", None)
+#     if vfrom:
+#         vfrom = getdate(vfrom)
+#         if txn_date < vfrom:
+#             return
+#     if vto:
+#         vto = getdate(vto)
+#         if txn_date > vto:
+#             return
+
+#     # 3) compute base and current discount
+#     #    base = (possibly updated) price_list_rate after earlier rules
+#     base = flt(item_details.get("price_list_rate") or args.get("price_list_rate") or 0)
+#     if base <= 0:
+#         return
+
+#     current_disc_amt = flt(item_details.get("discount_amount") or 0)
+#     net_after_existing = base - current_disc_amt
+#     if net_after_existing <= 0:
+#         return
+
+#     # 4) apply extra discount on the already-discounted price
+#     extra_disc_amt = flt(net_after_existing * (addl_pct / 100.0))
+#     item_details["discount_amount"] = current_disc_amt + extra_disc_amt
+
+#     # 5) recompute discount % for consistency
+#     item_details["discount_percentage"] = flt(item_details["discount_amount"] * 100.0 / base)
+
+#     # 6) optional diagnostics (handy in reports/debug; harmless if not used)
+#     item_details["addl_discount_amount"] = extra_disc_amt
+#     item_details["addl_discount_applied"] = 1
+
 def apply_additional_discount_if_any(pricing_rule, item_details, args):
-    # 1) basic flag / percentage checks
-    if not flt(getattr(pricing_rule, "additional_discount", 0)):
-        return
+    """
+    Apply 'Additional Discount' in 1st row and optionally 2nd row (if provided),
+    in sequence, each respecting its date window and applying on already-discounted price.
+    """
+    # --- Helper to apply one row ---
+    def apply_row(vfrom, vto, pct):
+        if not flt(pct):
+            return 0.0
 
-    addl_pct = flt(getattr(pricing_rule, "addl_discount_percentage", 0))
-    if addl_pct <= 0:
-        return
+        txn_date = getdate(args.get("transaction_date") or args.get("posting_date") or nowdate())
+        if vfrom and txn_date < getdate(vfrom):
+            return 0.0
+        if vto and txn_date > getdate(vto):
+            return 0.0
 
-    # 2) date window (inclusive)
-    txn_date = getdate(args.get("transaction_date") or args.get("posting_date") or nowdate())
-    vfrom = getattr(pricing_rule, "addl_valid_from", None)
-    vto = getattr(pricing_rule, "addl_valid_to", None)
-    if vfrom:
-        vfrom = getdate(vfrom)
-        if txn_date < vfrom:
-            return
-    if vto:
-        vto = getdate(vto)
-        if txn_date > vto:
-            return
+        base = flt(item_details.get("price_list_rate") or args.get("price_list_rate") or 0)
+        current_disc_amt = flt(item_details.get("discount_amount") or 0)
+        net_after_existing = base - current_disc_amt
+        if net_after_existing <= 0:
+            return 0.0
 
-    # 3) compute base and current discount
-    #    base = (possibly updated) price_list_rate after earlier rules
-    base = flt(item_details.get("price_list_rate") or args.get("price_list_rate") or 0)
-    if base <= 0:
-        return
+        extra = flt(net_after_existing * (pct / 100.0))
+        item_details["discount_amount"] = current_disc_amt + extra
+        item_details["discount_percentage"] = flt(item_details["discount_amount"] * 100.0 / base)
+        return extra
 
-    current_disc_amt = flt(item_details.get("discount_amount") or 0)
-    net_after_existing = base - current_disc_amt
-    if net_after_existing <= 0:
-        return
+    # --- Row 1 ---
+    row1_pct = flt(getattr(pricing_rule, "addl_discount_percentage", 0))
+    row1_from = getattr(pricing_rule, "addl_valid_from", None)
+    row1_to = getattr(pricing_rule, "addl_valid_to", None)
+    addl1 = apply_row(row1_from, row1_to, row1_pct)
 
-    # 4) apply extra discount on the already-discounted price
-    extra_disc_amt = flt(net_after_existing * (addl_pct / 100.0))
-    item_details["discount_amount"] = current_disc_amt + extra_disc_amt
+    # --- Row 2 (if second row fields exist) ---
+    row2_pct = flt(getattr(pricing_rule, "addl_discount_percentage_2", 0))
+    row2_from = getattr(pricing_rule, "addl_valid_from_2", None)
+    row2_to = getattr(pricing_rule, "addl_valid_to_2", None)
+    addl2 = apply_row(row2_from, row2_to, row2_pct)
 
-    # 5) recompute discount % for consistency
-    item_details["discount_percentage"] = flt(item_details["discount_amount"] * 100.0 / base)
-
-    # 6) optional diagnostics (handy in reports/debug; harmless if not used)
-    item_details["addl_discount_amount"] = extra_disc_amt
-    item_details["addl_discount_applied"] = 1
-
+    # --- Diagnostics ---
+    item_details["addl_discount_amount_1"] = addl1
+    item_details["addl_discount_amount_2"] = addl2
+    item_details["addl_discount_applied"] = 1 if (addl1 or addl2) else 0
 
 # ---------------------------------------------------------------------------
 # Your custom version of ERPNext's apply_price_discount_rule
