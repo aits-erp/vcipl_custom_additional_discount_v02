@@ -321,3 +321,4 @@ setattr(
     "apply_price_discount_rule",
     custom_apply_price_discount_rule,
 )
+
