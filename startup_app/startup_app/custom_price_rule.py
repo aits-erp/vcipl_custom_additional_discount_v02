@@ -104,163 +104,133 @@ def custom_get_item_details(args, doc=None, for_validate=False, overwrite_wareho
     out = remove_standard_fields(out)
     return out
 
-# ---------------------------------------------------------------------------
-# Helper: apply "Additional Discount" (your new section) LAST.
-# Fields used from Pricing Rule (Custom Fields already in your fixtures):
-# - additional_discount (Check)
-# - addl_valid_from (Date)
-# - addl_valid_to   (Date)
-# - addl_discount_percentage (Float)
-# ---------------------------------------------------------------------------
+
 # def apply_additional_discount_if_any(pricing_rule, item_details, args):
-#     # 1) basic flag / percentage checks
-#     if not flt(getattr(pricing_rule, "additional_discount", 0)):
-#         return
-
-#     addl_pct = flt(getattr(pricing_rule, "addl_discount_percentage", 0))
-#     if addl_pct == 0:
-#         return
-
-#     # 2) date window (inclusive)
+#     """
+#     Apply 'Additional Discount' rows from the child table in sequence,
+#     each respecting its date window, optional quantity filter, and applying
+#     on already-discounted price.
+#     """
 #     txn_date = getdate(args.get("transaction_date") or args.get("posting_date") or nowdate())
-#     vfrom = getattr(pricing_rule, "addl_valid_from", None)
-#     vto = getattr(pricing_rule, "addl_valid_to", None)
-#     if vfrom:
-#         vfrom = getdate(vfrom)
-#         if txn_date < vfrom:
-#             return
-#     if vto:
-#         vto = getdate(vto)
-#         if txn_date > vto:
-#             return
+#     item_qty = flt(item_details.get("qty") or args.get("qty") or 0)
+#     base_rate = flt(item_details.get("price_list_rate") or args.get("price_list_rate") or 0)
 
-#     # 3) compute base and current discount
-#     #    base = (possibly updated) price_list_rate after earlier rules
-#     base = flt(item_details.get("price_list_rate") or args.get("price_list_rate") or 0)
-#     if base <= 0:
+#     if not getattr(pricing_rule, "additional_discounts_table", None):
 #         return
 
-#     current_disc_amt = flt(item_details.get("discount_amount") or 0)
-#     net_after_existing = base - current_disc_amt
-#     if net_after_existing <= 0:
-#         return
+#     applied_discounts = []
+#     total_extra_discount = 0.0
+#     current_discount_amt = flt(item_details.get("discount_amount") or 0)
 
-#     # 4) apply extra discount on the already-discounted price
-#     extra_disc_amt = flt(net_after_existing * (addl_pct / 100.0))
-#     item_details["discount_amount"] = current_disc_amt + extra_disc_amt
+#     for row in pricing_rule.additional_discounts_table:
+#         pct = flt(getattr(row, "additional_discount_", 0))
+#         vfrom = getattr(row, "valid_from", None)
+#         vto = getattr(row, "valid_to", None)
+#         qty_req = flt(getattr(row, "quantity_optional", 0))
 
-#     # 5) recompute discount % for consistency
-#     item_details["discount_percentage"] = flt(item_details["discount_amount"] * 100.0 / base)
+#         # Skip if invalid or 0%
+#         if not pct:
+#             continue
 
-#     # 6) optional diagnostics (handy in reports/debug; harmless if not used)
-#     item_details["addl_discount_amount"] = extra_disc_amt
-#     item_details["addl_discount_applied"] = 1
-
-# def apply_additional_discount_if_any(pricing_rule, item_details, args):
-#     """
-#     Apply 'Additional Discount' in 1st row and optionally 2nd row (if provided),
-#     in sequence, each respecting its date window and applying on already-discounted price.
-#     """
-#     # --- Helper to apply one row ---
-#     def apply_row(vfrom, vto, pct):
-#         if not flt(pct):
-#             return 0.0
-
-#         txn_date = getdate(args.get("transaction_date") or args.get("posting_date") or nowdate())
+#         # Date validation
 #         if vfrom and txn_date < getdate(vfrom):
-#             return 0.0
+#             continue
 #         if vto and txn_date > getdate(vto):
-#             return 0.0
+#             continue
 
-#         base = flt(item_details.get("price_list_rate") or args.get("price_list_rate") or 0)
-#         current_disc_amt = flt(item_details.get("discount_amount") or 0)
-#         net_after_existing = base - current_disc_amt
+#         # Quantity validation (if provided)
+#         if qty_req and item_qty < qty_req:
+#             continue
+
+#         # Apply this row's discount sequentially
+#         net_after_existing = base_rate - current_discount_amt
 #         if net_after_existing <= 0:
-#             return 0.0
+#             continue
 
-#         extra = flt(net_after_existing * (pct / 100.0))
-#         item_details["discount_amount"] = current_disc_amt + extra
-#         item_details["discount_percentage"] = flt(item_details["discount_amount"] * 100.0 / base)
-#         return extra
+#         extra_amt = net_after_existing * (pct / 100.0)
+#         current_discount_amt += extra_amt
+#         total_extra_discount += extra_amt
+#         applied_discounts.append({
+#             "valid_from": vfrom,
+#             "valid_to": vto,
+#             "quantity_optional": qty_req,
+#             "percentage": pct,
+#             "applied_amount": extra_amt
+#         })
 
-#     # --- Row 1 ---
-#     row1_pct = flt(getattr(pricing_rule, "addl_discount_percentage", 0))
-#     row1_from = getattr(pricing_rule, "addl_valid_from", None)
-#     row1_to = getattr(pricing_rule, "addl_valid_to", None)
-#     addl1 = apply_row(row1_from, row1_to, row1_pct)
-
-#     # --- Row 2 (if second row fields exist) ---
-#     row2_pct = flt(getattr(pricing_rule, "addl_discount_percentage_2", 0))
-#     row2_from = getattr(pricing_rule, "addl_valid_from_2", None)
-#     row2_to = getattr(pricing_rule, "addl_valid_to_2", None)
-#     addl2 = apply_row(row2_from, row2_to, row2_pct)
-
-#     # --- Diagnostics ---
-#     item_details["addl_discount_amount_1"] = addl1
-#     item_details["addl_discount_amount_2"] = addl2
-#     item_details["addl_discount_applied"] = 1 if (addl1 or addl2) else 0
+#     # Update final discount info
+#     if total_extra_discount:
+#         item_details["discount_amount"] = current_discount_amt
+#         item_details["discount_percentage"] = flt(item_details["discount_amount"] * 100.0 / base_rate)
+#         item_details["addl_discount_applied"] = 1
+#         item_details["addl_discount_rows"] = applied_discounts
+#     else:
+#         item_details["addl_discount_applied"] = 0
 
 def apply_additional_discount_if_any(pricing_rule, item_details, args):
-    """
-    Apply 'Additional Discount' rows from the child table in sequence,
-    each respecting its date window, optional quantity filter, and applying
-    on already-discounted price.
-    """
+    # ERPNext may pass a lightweight Pricing Rule dict without child-table rows.
+    # Load the full document so additional_discounts_table is always available.
+    pricing_rule_name = pricing_rule.get("name")
+    if not pricing_rule_name:
+        return
+
+    pricing_rule_doc = frappe.get_cached_doc("Pricing Rule", pricing_rule_name)
+
+    # Respect the checkbox that enables this feature.
+    if not cint(pricing_rule_doc.get("additional_discount")):
+        return
+
+    rows = pricing_rule_doc.get("additional_discounts_table") or []
+    if not rows:
+        return
+
     txn_date = getdate(args.get("transaction_date") or args.get("posting_date") or nowdate())
     item_qty = flt(item_details.get("qty") or args.get("qty") or 0)
     base_rate = flt(item_details.get("price_list_rate") or args.get("price_list_rate") or 0)
 
-    if not getattr(pricing_rule, "additional_discounts_table", None):
+    if base_rate <= 0:
         return
 
-    applied_discounts = []
-    total_extra_discount = 0.0
     current_discount_amt = flt(item_details.get("discount_amount") or 0)
+    applied_rows = []
 
-    for row in pricing_rule.additional_discounts_table:
-        pct = flt(getattr(row, "additional_discount_", 0))
-        vfrom = getattr(row, "valid_from", None)
-        vto = getattr(row, "valid_to", None)
-        qty_req = flt(getattr(row, "quantity_optional", 0))
+    for row in rows:
+        pct = flt(row.get("additional_discount_"))
+        vfrom = row.get("valid_from")
+        vto = row.get("valid_to")
+        qty_req = flt(row.get("quantity_optional"))
 
-        # Skip if invalid or 0%
-        if not pct:
+        if pct == 0:
             continue
-
-        # Date validation
         if vfrom and txn_date < getdate(vfrom):
             continue
         if vto and txn_date > getdate(vto):
             continue
-
-        # Quantity validation (if provided)
         if qty_req and item_qty < qty_req:
             continue
 
-        # Apply this row's discount sequentially
-        net_after_existing = base_rate - current_discount_amt
-        if net_after_existing <= 0:
+        rate_before_row = base_rate - current_discount_amt
+        if rate_before_row <= 0:
             continue
 
-        extra_amt = net_after_existing * (pct / 100.0)
-        current_discount_amt += extra_amt
-        total_extra_discount += extra_amt
-        applied_discounts.append({
-            "valid_from": vfrom,
-            "valid_to": vto,
-            "quantity_optional": qty_req,
+        # Signed calculation:
+        # +3 => adds discount => rate decreases
+        # -3 => subtracts discount => rate increases
+        signed_discount_amount = rate_before_row * (pct / 100.0)
+        current_discount_amt += signed_discount_amount
+
+        applied_rows.append({
             "percentage": pct,
-            "applied_amount": extra_amt
+            "applied_amount": signed_discount_amount,
         })
 
-    # Update final discount info
-    if total_extra_discount:
+    if applied_rows:
         item_details["discount_amount"] = current_discount_amt
-        item_details["discount_percentage"] = flt(item_details["discount_amount"] * 100.0 / base_rate)
+        item_details["discount_percentage"] = flt(
+            current_discount_amt * 100.0 / base_rate
+        )
         item_details["addl_discount_applied"] = 1
-        item_details["addl_discount_rows"] = applied_discounts
-    else:
-        item_details["addl_discount_applied"] = 0
+        item_details["addl_discount_rows"] = applied_rows
 
 # ---------------------------------------------------------------------------
 def apply_promotional_scheme_if_any(pricing_rule, item_details, args):
