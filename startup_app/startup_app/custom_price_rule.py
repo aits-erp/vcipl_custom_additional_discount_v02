@@ -366,6 +366,14 @@ def custom_apply_price_discount_rule(pricing_rule, item_details, args):
                 final_gst_price = gst_price - (gst_price / (1 + (flt(pricing_rule.custom_gst_rate) / 100.0)))
                 value = value + final_gst_price
 
+                final_rate = flt(args.price_list_rate) - value
+                item_details["rate"] = final_rate
+                item_details["net_rate"] = final_rate
+                item_details["discount_amount"] = flt(args.price_list_rate) - final_rate
+                item_details["discount_percentage"] = (
+                    item_details["discount_amount"] * 100 / flt(args.price_list_rate)
+                )
+
                 formula = ((dp_price - net_price) * 100.0) / dp_price if dp_price else 0
                 item_details["custom_formula"] = round(formula, 2)
 
